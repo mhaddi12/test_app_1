@@ -1,0 +1,292 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:test_app_1/core/models/current_order.dart';
+import 'package:test_app_1/core/constraint/const.dart' as api_constants;
+
+class OrderController extends GetxController {
+  final RxList<CurrentOrder> currentOrders = <CurrentOrder>[].obs;
+  final Rx<CurrentOrder?> startedOrder = Rx<CurrentOrder?>(null);
+  final RxBool hasStartedOrder = false.obs;
+  final RxList<CurrentOrder> cancelledOrders = <CurrentOrder>[].obs;
+  final RxBool isLoading = false.obs;
+
+  @override
+  void onInit() {
+    super.onInit();
+    fetchCurrentOrders();
+  }
+
+  Future<void> fetchCurrentOrders() async {
+    isLoading.value = true;
+    
+    try {
+      // Get token from SharedPreferences
+      SharedPreferences prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('token');
+      
+      if (token == null) {
+        Get.snackbar(
+          'Authentication Error', 
+          'You are not logged in. Please login to view orders.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.withOpacity(0.5),
+          colorText: Colors.white,
+          duration: const Duration(seconds: 3),
+        );
+        
+        // For development purposes only - remove in production
+        isLoading.value = false;
+        return;
+      }
+      
+      // Construct the URL using constants from const.dart
+      final url = api_constants.baseUrl + api_constants.currentOrders;
+      debugPrint('Fetching orders from: $url');
+      
+      final response = await http.get(
+        Uri.parse(url),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 15));
+      
+      if (response.statusCode == 200) {
+        debugPrint('Orders fetched successfully: ${response.body}');
+        
+        try {
+          // Parse the response using the OrderResponse model
+          final OrderResponse orderResponse = OrderResponse.fromJson(jsonDecode(response.body));
+          
+          if (orderResponse.success) {
+            // Update the orders list
+            currentOrders.value = orderResponse.data.currentOrders;
+            
+            // Update the started order if exists
+            hasStartedOrder.value = orderResponse.data.hasStartedOrder;
+            if (orderResponse.data.hasStartedOrder && orderResponse.data.startedOrder != null) {
+              startedOrder.value = CurrentOrder.fromJson(orderResponse.data.startedOrder);
+            } else {
+              startedOrder.value = null;
+            }
+            
+            // If no orders are returned, show a message
+            if (currentOrders.isEmpty && !hasStartedOrder.value) {
+              Get.snackbar(
+                'Information', 
+                'No current orders available',
+                snackPosition: SnackPosition.BOTTOM,
+                backgroundColor: Colors.blue.withOpacity(0.5),
+                colorText: Colors.white,
+              );
+            }
+          } else {
+            debugPrint('API request not successful: ${orderResponse.message}');
+            Get.snackbar(
+              'Error', 
+              orderResponse.message,
+              snackPosition: SnackPosition.BOTTOM,
+              backgroundColor: Colors.red.withOpacity(0.5),
+              colorText: Colors.white,
+            );
+          }
+        } catch (e) {
+          debugPrint('Error parsing response: $e');
+          Get.snackbar(
+            'Error', 
+            'Invalid response format from server. Please try again later.',
+            snackPosition: SnackPosition.BOTTOM,
+            backgroundColor: Colors.red.withOpacity(0.5),
+            colorText: Colors.white,
+          );
+        }
+      } else {
+        debugPrint('Failed to fetch orders: ${response.statusCode} - ${response.body}');
+        Get.snackbar(
+          'Error', 
+          'Failed to load orders. Status code: ${response.statusCode}',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.withOpacity(0.5),
+          colorText: Colors.white,
+        );
+      }
+    } catch (e) {
+      debugPrint('Exception during fetch: $e');
+      Get.snackbar(
+        'Connection Error',
+        'Failed to load orders. Please check your connection. Error: ${e.toString().split('\n').first}',
+        duration: const Duration(seconds: 3),
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.withOpacity(0.5),
+        colorText: Colors.white,
+      );
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  Future<void> startOrder(String orderId) async {
+    try {
+      // Get token from SharedPreferences
+      SharedPreferences prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('token');
+      
+      if (token == null) {
+        Get.snackbar(
+          'Authentication Error', 
+          'You are not logged in. Please login to start an order.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.withOpacity(0.5),
+          colorText: Colors.white,
+        );
+        return;
+      }
+      
+      // Show loading indicator
+      isLoading.value = true;
+      
+      // Call the API to start the order
+      final url = api_constants.baseUrl + api_constants.startOrder + orderId;
+      debugPrint('Starting order at: $url');
+      
+      final response = await http.post(
+        Uri.parse(url),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 15));
+      
+      if (response.statusCode == 200) {
+        // Process successful response
+        final jsonResponse = jsonDecode(response.body);
+        
+        if (jsonResponse['success'] == true) {
+          // Refresh order list
+          await fetchCurrentOrders();
+          
+          Get.snackbar(
+            'Success',
+            'Order #$orderId started successfully',
+            backgroundColor: Colors.green.withOpacity(0.5),
+            colorText: Colors.white,
+            snackPosition: SnackPosition.BOTTOM,
+          );
+        } else {
+          debugPrint('Failed to start order: ${jsonResponse['message']}');
+          Get.snackbar(
+            'Error', 
+            jsonResponse['message'] ?? 'Failed to start order. Please try again.',
+            snackPosition: SnackPosition.BOTTOM,
+            backgroundColor: Colors.red.withOpacity(0.5),
+            colorText: Colors.white,
+          );
+        }
+      } else {
+        debugPrint('Failed to start order: ${response.statusCode} - ${response.body}');
+        Get.snackbar(
+          'Error', 
+          'Failed to start order. Status code: ${response.statusCode}',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.withOpacity(0.5),
+          colorText: Colors.white,
+        );
+      }
+    } catch (e) {
+      debugPrint('Exception during start order: $e');
+      Get.snackbar(
+        'Error',
+        'Failed to start order. Please try again. Error: ${e.toString().split('\n').first}',
+        backgroundColor: Colors.red.withOpacity(0.5),
+        colorText: Colors.white,
+        snackPosition: SnackPosition.BOTTOM,
+      );
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  Future<void> cancelOrder(String orderId) async {
+    try {
+      // Get token from SharedPreferences
+      SharedPreferences prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('token');
+      
+      if (token == null) {
+        Get.snackbar(
+          'Authentication Error', 
+          'You are not logged in. Please login to cancel an order.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.withOpacity(0.5),
+          colorText: Colors.white,
+        );
+        return;
+      }
+      
+      // Show loading indicator
+      isLoading.value = true;
+      
+      // Call the API to cancel the order
+      final url = api_constants.baseUrl + api_constants.cancelOrder + orderId;
+      debugPrint('Cancelling order at: $url');
+      
+      final response = await http.post(
+        Uri.parse(url),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 15));
+      
+      if (response.statusCode == 200) {
+        // Process successful response
+        final jsonResponse = jsonDecode(response.body);
+        
+        if (jsonResponse['success'] == true) {
+          // Refresh order list
+          await fetchCurrentOrders();
+          
+          Get.snackbar(
+            'Success',
+            'Order #$orderId cancelled successfully',
+            backgroundColor: Colors.orange.withOpacity(0.5),
+            colorText: Colors.white,
+            snackPosition: SnackPosition.BOTTOM,
+          );
+        } else {
+          debugPrint('Failed to cancel order: ${jsonResponse['message']}');
+          Get.snackbar(
+            'Error', 
+            jsonResponse['message'] ?? 'Failed to cancel order. Please try again.',
+            snackPosition: SnackPosition.BOTTOM,
+            backgroundColor: Colors.red.withOpacity(0.5),
+            colorText: Colors.white,
+          );
+        }
+      } else {
+        debugPrint('Failed to cancel order: ${response.statusCode} - ${response.body}');
+        Get.snackbar(
+          'Error', 
+          'Failed to cancel order. Status code: ${response.statusCode}',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.withOpacity(0.5),
+          colorText: Colors.white,
+        );
+      }
+    } catch (e) {
+      debugPrint('Exception during cancel order: $e');
+      Get.snackbar(
+        'Error',
+        'Failed to cancel order. Please try again. Error: ${e.toString().split('\n').first}',
+        backgroundColor: Colors.red.withOpacity(0.5),
+        colorText: Colors.white,
+        snackPosition: SnackPosition.BOTTOM,
+      );
+    } finally {
+      isLoading.value = false;
+    }
+  }
+}
